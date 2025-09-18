@@ -8,7 +8,6 @@ import {
   setupForegroundMessageListener,
 } from '@/lib/firebase'
 import { useAuthStore } from '@/store/useAuthStore'
-import { NotificationAPI } from '@/types/api'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 interface NotificationData {
@@ -51,9 +50,7 @@ export const useNotificationSystem = (): UseNotificationSystemReturn => {
   const maxReconnectAttempts = 5
 
   // 백엔드 응답을 프론트엔드 형식으로 변환
-  const convertNotificationData = (
-    backendData: NotificationAPI.NotificationResponseDto
-  ): NotificationData => {
+  const convertNotificationData = (backendData: any): NotificationData => {
     const mapType = (t: string): NotificationData['type'] => {
       const lower = String(t).toLowerCase()
       if (lower === 'payment') return 'payment'

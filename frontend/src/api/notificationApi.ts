@@ -1,4 +1,3 @@
-import { NotificationAPI, ApiResponse } from '@/types/api'
 import apiClient from './axios'
 
 // 알림 관련 API 함수들
@@ -6,10 +5,10 @@ export const notificationApi = {
   // 읽지 않은 알림 개수 조회
   getUnreadCount: async (ownerId: number): Promise<number> => {
     try {
-      const response = await apiClient.get<ApiResponse<{ unreadCount: number }>>(
-        `/notifications/owner/${ownerId}/unread-count`
-      )
-      
+      const response = await apiClient.get<
+        ApiResponse<{ unreadCount: number }>
+      >(`/notifications/owner/${ownerId}/unread-count`)
+
       return response.data.data.unreadCount
     } catch (error) {
       console.error('읽지 않은 알림 개수 조회 실패:', error)
@@ -19,16 +18,16 @@ export const notificationApi = {
 
   // 알림 목록 조회 (페이징)
   getNotificationList: async (
-    ownerId: number, 
-    page: number = 0, 
+    ownerId: number,
+    page: number = 0,
     size: number = 20
-  ): Promise<NotificationAPI.NotificationResponseDto[]> => {
+  ): Promise<any[]> => {
     try {
-      const response = await apiClient.get<NotificationAPI.OwnerNotificationListResponse>(
+      const response = await apiClient.get<any>(
         `/notifications/owner/${ownerId}?page=${page}&size=${size}`
       )
-      
-      return response.data.data.content
+
+      return response.data?.data?.content ?? []
     } catch (error) {
       console.error('알림 목록 조회 실패:', error)
       return []
@@ -36,9 +35,14 @@ export const notificationApi = {
   },
 
   // 알림 읽음 처리
-  markAsRead: async (ownerId: number, notificationId: number): Promise<boolean> => {
+  markAsRead: async (
+    ownerId: number,
+    notificationId: number
+  ): Promise<boolean> => {
     try {
-      await apiClient.post(`/notifications/owner/${ownerId}/mark-read/${notificationId}`)
+      await apiClient.post(
+        `/notifications/owner/${ownerId}/mark-read/${notificationId}`
+      )
       return true
     } catch (error) {
       console.error('알림 읽음 처리 실패:', error)
@@ -47,13 +51,13 @@ export const notificationApi = {
   },
 
   // 알림 설정 조회
-  getSettings: async (ownerId: number): Promise<NotificationAPI.UserNotificationSettings | null> => {
+  getSettings: async (ownerId: number): Promise<any | null> => {
     try {
-      const response = await apiClient.get<NotificationAPI.GetSettingsResponse>(
+      const response = await apiClient.get<any>(
         `/notifications/owner/${ownerId}/settings`
       )
-      
-      return response.data.data
+
+      return response.data?.data ?? null
     } catch (error) {
       console.error('알림 설정 조회 실패:', error)
       return null
@@ -61,18 +65,17 @@ export const notificationApi = {
   },
 
   // 알림 설정 업데이트
-  updateSettings: async (
-    ownerId: number, 
-    settings: NotificationAPI.UpdateSettingsRequest['settings']
-  ): Promise<boolean> => {
+  updateSettings: async (ownerId: number, settings: any): Promise<boolean> => {
     try {
-      await apiClient.put(`/notifications/owner/${ownerId}/settings`, { settings })
+      await apiClient.put(`/notifications/owner/${ownerId}/settings`, {
+        settings,
+      })
       return true
     } catch (error) {
       console.error('알림 설정 업데이트 실패:', error)
       return false
     }
-  }
+  },
 }
 
 // 편의 함수들

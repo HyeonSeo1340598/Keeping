@@ -1,4 +1,24 @@
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080'
+// 프로덕션 서버 도메인과 버전에 맞춰 API base URL 구성
+// - 우선순위: NEXT_PUBLIC_API_BASE_URL > NEXT_PUBLIC_API_URL
+// - 버전이 있으면 "/api/{version}" 자동 접두
+const RAW_BASE =
+  process.env.NEXT_PUBLIC_API_BASE_URL ||
+  process.env.NEXT_PUBLIC_API_URL ||
+  'http://localhost:8080'
+
+const VERSION = (process.env.NEXT_PUBLIC_API_VERSION || '').replace(/^\//, '')
+
+function buildBaseUrl(rawBase: string, version: string): string {
+  const base = rawBase.replace(/\/$/, '')
+  if (version) {
+    return `${base}/api/${version}`
+  }
+  // 버전 미지정 시 "/api"만 붙이고 싶다면 아래 주석을 해제하세요
+  // return `${base}/api`
+  return base
+}
+
+const API_BASE_URL = buildBaseUrl(RAW_BASE, VERSION)
 
 export const apiConfig = {
   baseURL: API_BASE_URL,

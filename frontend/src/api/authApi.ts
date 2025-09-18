@@ -1,5 +1,4 @@
 import { endpoints as API_ENDPOINTS, buildURL } from '@/api/config'
-import { AuthAPI } from '@/types/api'
 
 // 인증 관련 API 함수들
 export const authApi = {
@@ -20,9 +19,7 @@ export const authApi = {
   },
 
   // 회원가입 완료
-  completeOwnerSignup: async (
-    data: AuthAPI.OwnerSignupRequest
-  ): Promise<AuthAPI.SignupOwnerResponse> => {
+  completeOwnerSignup: async (data: any): Promise<any> => {
     const url = buildURL(API_ENDPOINTS.auth.signupOwner)
     const response = await fetch(url, {
       method: 'POST',
@@ -41,9 +38,7 @@ export const authApi = {
     return result.data
   },
 
-  completeCustomerSignup: async (
-    data: AuthAPI.CustomerSignupRequest
-  ): Promise<AuthAPI.SignupCustomerResponse> => {
+  completeCustomerSignup: async (data: any): Promise<any> => {
     const url = buildURL(API_ENDPOINTS.auth.signupCustomer)
     const response = await fetch(url, {
       method: 'POST',
@@ -63,7 +58,7 @@ export const authApi = {
   },
 
   // 토큰 갱신
-  refreshToken: async (): Promise<AuthAPI.TokenResponse> => {
+  refreshToken: async (): Promise<any> => {
     const url = buildURL(API_ENDPOINTS.auth.refresh)
     const response = await fetch(url, {
       method: 'POST',
