@@ -8,7 +8,11 @@ interface InputFieldProps {
   onChange: (e: React.ChangeEvent<HTMLInputElement>) => void
 }
 
+<<<<<<< HEAD
 export default function Inputfield({
+=======
+export function Input({
+>>>>>>> 961b31056ff3d5a28e61c3921893419a9d42e31a
   label,
   placeholder,
   type = 'text',
@@ -28,3 +32,7 @@ export default function Inputfield({
     </div>
   )
 }
+<<<<<<< HEAD
+=======
+export default Input
+>>>>>>> 961b31056ff3d5a28e61c3921893419a9d42e31a

@@ -1,5 +1,8 @@
 import { endpoints as API_ENDPOINTS, buildURL } from '@/api/config'
+<<<<<<< HEAD
 import { AuthAPI } from '@/types/api'
+=======
+>>>>>>> 961b31056ff3d5a28e61c3921893419a9d42e31a
 
 // 인증 관련 API 함수들
 export const authApi = {
@@ -20,9 +23,13 @@ export const authApi = {
   },
 
   // 회원가입 완료
+<<<<<<< HEAD
   completeOwnerSignup: async (
     data: AuthAPI.OwnerSignupRequest
   ): Promise<AuthAPI.SignupOwnerResponse> => {
+=======
+  completeOwnerSignup: async (data: any): Promise<any> => {
+>>>>>>> 961b31056ff3d5a28e61c3921893419a9d42e31a
     const url = buildURL(API_ENDPOINTS.auth.signupOwner)
     const response = await fetch(url, {
       method: 'POST',
@@ -41,9 +48,13 @@ export const authApi = {
     return result.data
   },
 
+<<<<<<< HEAD
   completeCustomerSignup: async (
     data: AuthAPI.CustomerSignupRequest
   ): Promise<AuthAPI.SignupCustomerResponse> => {
+=======
+  completeCustomerSignup: async (data: any): Promise<any> => {
+>>>>>>> 961b31056ff3d5a28e61c3921893419a9d42e31a
     const url = buildURL(API_ENDPOINTS.auth.signupCustomer)
     const response = await fetch(url, {
       method: 'POST',
@@ -63,7 +74,11 @@ export const authApi = {
   },
 
   // 토큰 갱신
+<<<<<<< HEAD
   refreshToken: async (): Promise<AuthAPI.TokenResponse> => {
+=======
+  refreshToken: async (): Promise<any> => {
+>>>>>>> 961b31056ff3d5a28e61c3921893419a9d42e31a
     const url = buildURL(API_ENDPOINTS.auth.refresh)
     const response = await fetch(url, {
       method: 'POST',

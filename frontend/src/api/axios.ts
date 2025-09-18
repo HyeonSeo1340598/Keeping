@@ -1,3 +1,9 @@
+import {
+  PaymentPathPattern,
+  clearIdempotency,
+  getOrCreateIdempotency,
+  isNetworkOrTimeoutError,
+} from '@/lib/idempotency'
 import axios from 'axios'
 import { apiConfig, endpoints } from './config'
 
@@ -12,12 +18,32 @@ const apiClient = axios.create({
   },
 })
 
-// 요청 인터셉터 - 모든 요청에 자동으로 Authorization 헤더 추가
+// 요청 인터셉터 - Authorization + 결제 계열에 Idempotency-Key 자동 적용
 apiClient.interceptors.request.use(
-  config => {
+  async config => {
     const token = localStorage.getItem('accessToken')
     if (token) {
       config.headers.Authorization = `Bearer ${token}`
+    }
+
+    try {
+      const path = config.url || ''
+      const method = (config.method || 'get').toLowerCase()
+      const isPayment = PaymentPathPattern.test(path)
+      const isMoneyMethod =
+        method === 'post' ||
+        method === 'put' ||
+        method === 'patch' ||
+        method === 'delete'
+
+      if (isPayment && isMoneyMethod) {
+        const body = config.data ?? {}
+        const { hash, key } = await getOrCreateIdempotency(body)
+        ;(config as any).__idemHash = hash
+        config.headers['Idempotency-Key'] = key
+      }
+    } catch (e) {
+      console.warn('Idempotency prepare failed:', e)
     }
     return config
   },
@@ -26,9 +52,17 @@ apiClient.interceptors.request.use(
   }
 )
 
-// 응답 인터셉터 - 토큰 만료 시 자동 갱신
+// 응답 인터셉터 - 토큰 만료 시 자동 갱신 + 결제 계열 성공 시 idempotency 캐시 삭제
 apiClient.interceptors.response.use(
   response => {
+    try {
+      const cfg: any = response.config
+      const path = cfg?.url || ''
+      if (PaymentPathPattern.test(path)) {
+        const idemHash = cfg?.__idemHash
+        if (idemHash) clearIdempotency(idemHash)
+      }
+    } catch {}
     return response
   },
   async error => {
@@ -67,6 +101,20 @@ apiClient.interceptors.response.use(
         return Promise.reject(refreshError)
       }
     }
+
+    // 결제 계열 네트워크 오류/타임아웃 시 동일 Idempotency-Key로 재시도 1회
+    try {
+      const cfg: any = originalRequest
+      const path = cfg?.url || ''
+      if (
+        PaymentPathPattern.test(path) &&
+        isNetworkOrTimeoutError(error) &&
+        !cfg.__idemRetried
+      ) {
+        cfg.__idemRetried = true
+        return apiClient(cfg)
+      }
+    } catch {}
 
     return Promise.reject(error)
   }
