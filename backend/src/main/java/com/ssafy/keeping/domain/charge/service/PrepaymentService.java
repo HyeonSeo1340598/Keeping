@@ -6,6 +6,7 @@ import com.ssafy.keeping.domain.charge.canonical.CanonicalPrepayment;
 import com.ssafy.keeping.domain.charge.dto.request.PrepaymentRequestDto;
 import com.ssafy.keeping.domain.charge.dto.response.PrepaymentResponseDto;
 import com.ssafy.keeping.domain.charge.dto.ssafyapi.response.SsafyCardPaymentResponseDto;
+import com.ssafy.keeping.domain.charge.event.PaymentCompletedEvent;
 import com.ssafy.keeping.domain.charge.model.ChargeBonus;
 import com.ssafy.keeping.domain.charge.service.ChargeBonusService;
 import com.ssafy.keeping.domain.idempotency.constant.IdemActorType;
@@ -15,6 +16,7 @@ import com.ssafy.keeping.domain.idempotency.model.IdempotencyKey;
 import com.ssafy.keeping.domain.idempotency.model.IdempotentResult;
 import com.ssafy.keeping.domain.idempotency.repository.IdempotencyKeyRepository;
 import com.ssafy.keeping.domain.idempotency.service.IdempotencyService;
+import com.ssafy.keeping.domain.idempotency.service.SagaIdempotencyService;
 import com.ssafy.keeping.domain.charge.model.SettlementTask;
 import com.ssafy.keeping.domain.charge.repository.SettlementTaskRepository;
 import com.ssafy.keeping.domain.user.customer.model.Customer;
@@ -41,6 +43,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatus;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -70,10 +73,14 @@ public class PrepaymentService {
 
     private final IdempotencyKeyRepository idempotencyKeyRepository;
     private final IdempotencyService idempotencyService;
+    private final SagaIdempotencyService sagaIdempotencyService;
     @Qualifier("canonicalObjectMapper")
     private final ObjectMapper canonicalObjectMapper;
 
     private final ObjectMapper objectMapper;
+
+    // Kafka Producer
+    private final KafkaTemplate<String, Object> kafkaTemplate;
 
     // ObjectMapper : 자바객체 -> JSON / JSON -> 자바객체
     /**
@@ -84,7 +91,7 @@ public class PrepaymentService {
      *   IN_PROGRESS(타 프로세스 선점)     → 202 Accepted
      *   신규                            → 본 처리 수행 → DONE 기록 후 201 Created
      */
-    public IdempotentResult<PrepaymentResponseDto> processPayment(Long storeId, String idempotencyKeyHeader, PrepaymentRequestDto requestDto) {
+    public IdempotentResult<PrepaymentResponseDto> processPayment(Long storeId, Long customerId, String idempotencyKeyHeader, PrepaymentRequestDto requestDto) {
         // 입력 검증
         if (requestDto == null) {
             throw new CustomException(ErrorCode.INVALID_REQUEST);
@@ -94,7 +101,7 @@ public class PrepaymentService {
         }
 
         // 멱등 바디 정규화 → SHA-256
-        String canonicalBody = canonicalizeRequestBody(requestDto);
+        String canonicalBody = canonicalizeRequestBody(customerId, requestDto);
         byte[] bodyHash = IdempotencyService.sha256(canonicalBody); // 암호화
         // sha256 : 해시 암호화의 알고리즘
 
@@ -102,7 +109,7 @@ public class PrepaymentService {
         UUID keyUuid = UUID.fromString(idempotencyKeyHeader);
         // 클라이언트가 보내준 텍스트(String) 형식의 키를, 서버가 사용하기 좋은 객체(UUID) 형식으로 변환
         String path = "/stores/" + storeId + "/prepayment";
-        IdemBegin begin = idempotencyService.beginOrLoad(IdemActorType.CUSTOMER, requestDto.getUserId(), "POST", path, keyUuid, bodyHash);
+        IdemBegin begin = idempotencyService.beginOrLoad(IdemActorType.CUSTOMER, customerId, "POST", path, keyUuid, bodyHash);
         // 이미 키가 있으면 기존 상태를 로드하고, 없으면 새로 생성해서 IN_PROGRESS로 설정
         IdempotencyKey slot = begin.getRow();
 
@@ -128,7 +135,7 @@ public class PrepaymentService {
         }
 
         // 1. 사용자 정보 조회 및 검증
-        Customer customer = customerRepository.findById(requestDto.getUserId())
+        Customer customer = customerRepository.findById(customerId)
                 .orElseThrow(() -> new CustomException(ErrorCode.CUSTOMER_NOT_FOUND));
 
         String userKey = customer.getUserKey();
@@ -136,15 +143,21 @@ public class PrepaymentService {
         if (userKey == null || userKey.trim().isEmpty()) {
             throw new CustomException(ErrorCode.USER_KEY_NOT_FOUND);
         }
+        log.info("<<<<<1>>>>>");
+        log.info(userKey);
 
         // 2. 가게 정보 조회 및 검증
         Store store = storeRepository.findById(storeId)
                 .orElseThrow(() -> new CustomException(ErrorCode.STORE_NOT_FOUND));
 
         String merchantId = String.valueOf(store.getMerchantId());
+        log.info("<<<<<2>>>>>");
+        log.info(merchantId);
 
         // 3. 사용자의 개인 지갑 조회 또는 생성
         Wallet wallet = findOrCreateIndividualWallet(customer);
+        log.info("<<<<<3>>>>>");
+
 
         // 4. 외부 API 호출 (카드 결제) - CustomException이 자동으로 던져짐
         SsafyCardPaymentResponseDto apiResponse = ssafyFinanceApiService.requestCardPayment(
@@ -154,6 +167,7 @@ public class PrepaymentService {
                 merchantId,
                 requestDto.getPaymentBalance()
         );
+        log.info("<<<<<4>>>>>");
 
         // 5. 보너스 포인트 계산
         long actualPaymentAmount = requestDto.getPaymentBalance();
@@ -170,13 +184,52 @@ public class PrepaymentService {
             log.info("보너스 적용 - 실제결제: {}원, 보너스: {}% ({}원), 총지급: {}포인트",
                     actualPaymentAmount, bonusPercentage, bonusAmount, totalPoints);
         }
+        log.info("<<<<<5>>>>>");
 
-        // 6. DB 업데이트 (트랜잭션 처리)
-        PrepaymentResponseDto response = updateDatabaseAfterPayment(wallet, store, actualPaymentAmount, totalPoints, bonusPercentage, bonusAmount, apiResponse);
+        // 6. SAGA 인스턴스 생성
+        String sagaId = UUID.randomUUID().toString();
+        sagaIdempotencyService.createOrGetSagaInstance(sagaId, apiResponse.getRec().getTransactionUniqueNo());
+        log.info("SAGA 인스턴스 생성 - SagaId: {}, TransactionUniqueNo: {}", sagaId, apiResponse.getRec().getTransactionUniqueNo());
 
-        // 멱등 완료 기록(DONE + 응답 스냅샷)
+        // 7. 결제 완료 이벤트 발행 (비동기 처리)
+        PaymentCompletedEvent paymentEvent = PaymentCompletedEvent.create(
+                apiResponse.getRec().getTransactionUniqueNo(),
+                sagaId,
+                customerId,
+                storeId,
+                store.getStoreName(),
+                actualPaymentAmount,
+                bonusAmount,
+                totalPoints,
+                bonusPercentage,
+                requestDto.getCardNo(),  // 카드 정보 추가 (보상 트랜잭션용)
+                requestDto.getCvc()
+        );
+        log.info("<<<<<6>>>>>");
+        // Kafka 이벤트 발행
+        kafkaTemplate.send("payment-completed", paymentEvent);
+        log.info("결제 완료 이벤트 발행 - TransactionUniqueNo: {}, SagaId: {}",
+                paymentEvent.getTransactionUniqueNo(), paymentEvent.getSagaId());
+        log.info("<<<<<6-kafka>>>>>");
+        // 7. 즉시 응답 생성 (포인트 적립은 백그라운드에서)
+        PrepaymentResponseDto response = PrepaymentResponseDto.builder()
+                .transactionId(null) // 아직 Transaction 생성 전
+                .transactionUniqueNo(apiResponse.getRec().getTransactionUniqueNo())
+                .storeId(storeId)
+                .storeName(store.getStoreName())
+                .paymentAmount(actualPaymentAmount)
+                .bonusPercentage(bonusPercentage)
+                .bonusAmount(bonusAmount)
+                .totalPoints(totalPoints)
+                .transactionTime(LocalDateTime.now())
+                .remainingBalance(null) // 포인트 적립 후 계산됨
+                .status("PAYMENT_COMPLETED") // 결제만 완료, 포인트 적립 중
+                .message("결제가 완료되었습니다. 포인트 적립 중...")
+                .build();
+        log.info("<<<<<7>>>>>");
+        // 8. 멱등 완료 기록(DONE + 응답 스냅샷)
         idempotencyService.completeCharge(slot, HttpStatus.CREATED.value(), response);
-
+        log.info("<<<<<8>>>>>");
         return IdempotentResult.created(response);
     }
 
@@ -291,9 +344,9 @@ public class PrepaymentService {
     /**
      * 요청 바디 정규화 (키 정렬 + 공백 제거 등: ObjectMapper 설정에 따름)
      */
-    private String canonicalizeRequestBody(PrepaymentRequestDto requestDto) {
+    private String canonicalizeRequestBody(Long customerId, PrepaymentRequestDto requestDto) {
         CanonicalPrepayment canonical = CanonicalPrepayment.builder()
-                .userId(requestDto.getUserId())
+                .userId(customerId)
                 .cardNo(requestDto.getCardNo())
                 .cvc(requestDto.getCvc())
                 .paymentBalance(requestDto.getPaymentBalance())

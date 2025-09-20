@@ -21,4 +21,6 @@ public class PrepaymentResponseDto {
     private Long totalPoints;
     private LocalDateTime transactionTime;
     private Long remainingBalance;
+    private String status;
+    private String message;
 }
