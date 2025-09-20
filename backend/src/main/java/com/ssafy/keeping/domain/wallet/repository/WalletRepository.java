@@ -18,6 +18,8 @@ public interface WalletRepository extends JpaRepository<Wallet, Long> {
      */
     Optional<Wallet> findByCustomerAndWalletType(Customer customer, WalletType walletType);
 
+    @Query("SELECT w FROM Wallet w WHERE w.customer.customerId = :customerId")
+    Optional<Wallet> findByCustomerId(@Param("customerId") Long customerId);
     @Query(
     """
     select w

@@ -49,6 +49,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
@@ -144,7 +145,15 @@ public class PrepaymentService {
         String merchantId = String.valueOf(store.getMerchantId());
 
         // 3. 사용자의 개인 지갑 조회 또는 생성
-        Wallet wallet = findOrCreateIndividualWallet(customer);
+//        Wallet wallet = findOrCreateIndividualWallet(customer);
+        Wallet wallet; // 먼저 선언
+        Optional<Wallet> existingWallet = walletRepository.findByCustomerId(requestDto.getUserId());
+        if (existingWallet.isEmpty()) {
+            wallet = findOrCreateIndividualWallet(customer);
+        } else {
+            wallet = existingWallet.get(); // .get() 필요!
+        }
+
 
         // 4. 외부 API 호출 (카드 결제) - CustomException이 자동으로 던져짐
         SsafyCardPaymentResponseDto apiResponse = ssafyFinanceApiService.requestCardPayment(
