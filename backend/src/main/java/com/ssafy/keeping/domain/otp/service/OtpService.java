@@ -44,6 +44,8 @@ public class OtpService {
 
     // OTP 요청
     public OtpRequestResponse requestDto(OtpRequest dto) {
+        log.debug("OTP 전송 요청");
+        log.debug("dto 의 전화번호 : {}", dto.getPhoneNumber());
 
         if(dto.getUserRole() == UserRole.CUSTOMER) {
             // 중복 가입 체크 (핸드폰 번호)

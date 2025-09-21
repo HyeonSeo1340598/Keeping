@@ -16,6 +16,7 @@ import com.ssafy.keeping.domain.user.owner.dto.OwnerRegisterResponse;
 import com.ssafy.keeping.domain.user.owner.dto.SignupOwnerResponse;
 import com.ssafy.keeping.domain.user.owner.service.OwnerService;
 import com.ssafy.keeping.global.response.ApiResponse;
+import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -48,7 +49,7 @@ public class AuthController {
         System.out.println("[AUTH CONTROLLER] Saved role=CUSTOMER to session: " + request.getSession().getId());
         redis.opsForValue().set("oauth:role:" + request.getSession().getId(), "CUSTOMER");
 
-        response.sendRedirect("/api/oauth2/authorization/kakao");
+        response.sendRedirect("/oauth2/authorization/kakao");
     }
 
     @GetMapping("/kakao/owner")
@@ -57,7 +58,25 @@ public class AuthController {
         System.out.println("[AUTH CONTROLLER] Saved role=CUSTOMER to session: " + request.getSession().getId());
         redis.opsForValue().set("oauth:role:" + request.getSession().getId(), "OWNER");
 
-        response.sendRedirect("/api/oauth2/authorization/kakao");
+        response.sendRedirect("/oauth2/authorization/kakao");
+    }
+
+    @GetMapping("/google/customer")
+    public void googleLoginAsCustomer(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        System.out.println("[AUTH CONTROLLER] Saved role=CUSTOMER to session: " + request.getSession().getId());
+        redis.opsForValue().set("oauth:role:" + request.getSession().getId(), "CUSTOMER");
+
+        response.sendRedirect("/oauth2/authorization/google");
+
+    }
+
+    @GetMapping("/google/owner")
+    public void googleLoginAsOwner(HttpServletRequest request,HttpServletResponse response) throws IOException {
+        // redis에 role 저장
+        System.out.println("[AUTH CONTROLLER] Saved role=CUSTOMER to session: " + request.getSession().getId());
+        redis.opsForValue().set("oauth:role:" + request.getSession().getId(), "OWNER");
+
+        response.sendRedirect("/oauth2/authorization/google");
     }
 
 
@@ -166,40 +185,105 @@ public class AuthController {
 
 
     // 현재는 페이지가 없어서 /auth/select-role 활용
+    // 구글 추가
     @GetMapping("/select-role")
     public String selectRole() {
         return """
-                <html>
-                <head>
-                    <title>역할 선택</title>
-                    <style>
-                        body { font-family: Arial, sans-serif; margin: 50px; }
-                        .button { 
-                            display: inline-block; 
-                            padding: 15px 30px; 
-                            margin: 10px; 
-                            background-color: #007bff; 
-                            color: white; 
-                            text-decoration: none; 
-                            border-radius: 5px; 
-                        }
-                        .button:hover { background-color: #0056b3; }
-                    </style>
-                </head>
-                <body>
-                    <h2>카카오 로그인 - 역할을 선택하세요</h2>
-                    <p>아래 버튼 중 하나를 클릭하여 로그인하세요:</p>
+            <html>
+            <head>
+                <title>역할 선택</title>
+                <style>
+                    body { 
+                        font-family: Arial, sans-serif; 
+                        margin: 50px; 
+                        background-color: #f5f5f5;
+                    }
+                    .container {
+                        max-width: 600px;
+                        margin: 0 auto;
+                        background-color: white;
+                        padding: 30px;
+                        border-radius: 10px;
+                        box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+                    }
+                    .button { 
+                        display: inline-block; 
+                        padding: 15px 30px; 
+                        margin: 10px; 
+                        color: white; 
+                        text-decoration: none; 
+                        border-radius: 8px; 
+                        font-weight: bold;
+                        transition: all 0.3s ease;
+                        min-width: 200px;
+                        text-align: center;
+                    }
+                    .kakao-btn { 
+                        background-color: #FEE500; 
+                        color: #3C1E1E;
+                    }
+                    .kakao-btn:hover { 
+                        background-color: #FFDD00; 
+                    }
+                    .google-btn { 
+                        background-color: #4285F4; 
+                    }
+                    .google-btn:hover { 
+                        background-color: #357AE8; 
+                    }
+                    .customer-section, .owner-section {
+                        margin: 20px 0;
+                        padding: 20px;
+                        border: 2px solid #e0e0e0;
+                        border-radius: 8px;
+                    }
+                    .customer-section {
+                        border-color: #007bff;
+                    }
+                    .owner-section {
+                        border-color: #28a745;
+                    }
+                    h2 {
+                        color: #333;
+                        text-align: center;
+                    }
+                    h3 {
+                        margin-top: 0;
+                    }
+                    .debug-section {
+                        margin-top: 40px;
+                        padding-top: 20px;
+                        border-top: 1px solid #ccc;
+                    }
+                </style>
+            </head>
+            <body>
+                <div class="container">
+                    <h2>🔐 로그인 - 역할을 선택하세요</h2>
+                    <p style="text-align: center;">아래에서 원하는 역할과 로그인 방법을 선택하세요:</p>
                     
-                    <a href="/auth/kakao/customer" class="button">🛒 고객으로 로그인</a>
-                    <br><br>
-                    <a href="/auth/kakao/owner" class="button">🏪 점주로 로그인</a>
+                    <div class="customer-section">
+                        <h3>🛒 고객으로 로그인</h3>
+                        <p>상품을 구매하고 서비스를 이용하려면 고객으로 로그인하세요.</p>
+                        <a href="/auth/kakao/customer" class="button kakao-btn">🔸 카카오로 고객 로그인</a>
+                        <a href="/auth/google/customer" class="button google-btn">🔹 구글로 고객 로그인</a>
+                    </div>
                     
-                    <hr>
-                    <h3>디버깅 정보:</h3>
-                    <p><a href="/auth/debug/redis">Redis 상태 확인</a></p>
-                </body>
-                </html>
-                """;
+                    <div class="owner-section">
+                        <h3>🏪 점주로 로그인</h3>
+                        <p>상점을 관리하고 상품을 등록하려면 점주로 로그인하세요.</p>
+                        <a href="/auth/kakao/owner" class="button kakao-btn">🔸 카카오로 점주 로그인</a>
+                        <a href="/auth/google/owner" class="button google-btn">🔹 구글로 점주 로그인</a>
+                    </div>
+                    
+                    <div class="debug-section">
+                        <h3>🔧 디버깅 정보:</h3>
+                        <p><a href="/auth/debug/redis" style="color: #007bff;">Redis 상태 확인</a></p>
+                    </div>
+                </div>
+            </body>
+            </html>
+            """;
     }
 
     @GetMapping("/debug/redis")
@@ -286,5 +370,29 @@ public class AuthController {
         } catch (Exception e) {
             return "<p>Error: " + e.getMessage() + "</p>";
         }
+    }
+
+    @GetMapping("/session-info")
+    public ResponseEntity<ApiResponse<String>> getRegSessionId(HttpServletRequest request) {
+        System.out.println("[DEBUG] /auth/session-info called");
+
+        // 모든 쿠키 출력
+        if (request.getCookies() != null) {
+            for (Cookie cookie : request.getCookies()) {
+                System.out.println("[DEBUG] Cookie found: " + cookie.getName() + " = " + cookie.getValue());
+            }
+        } else {
+            System.out.println("[DEBUG] No cookies found in request");
+        }
+
+        String regSessionId = cookieUtil.getRegSessionIdFromCookie(request);
+        System.out.println("[DEBUG] Extracted regSessionId: " + regSessionId);
+
+        if (regSessionId == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(ApiResponse.error("세션 정보를 찾을 수 없습니다", 404));
+        }
+
+        return ResponseEntity.ok(ApiResponse.success("세션 정보 조회 성공", 200, regSessionId));
     }
 }
