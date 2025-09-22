@@ -4,6 +4,7 @@ import com.ssafy.keeping.domain.charge.dto.request.CancelRequestDto;
 import com.ssafy.keeping.domain.charge.dto.response.CancelListResponseDto;
 import com.ssafy.keeping.domain.charge.dto.response.CancelResponseDto;
 import com.ssafy.keeping.domain.charge.service.CancelService;
+import com.ssafy.keeping.domain.idempotency.model.IdempotentResult;
 import com.ssafy.keeping.global.response.ApiResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -60,30 +61,47 @@ public class CancelController {
     }
 
     /**
-     * 카드 결제 취소 처리
-     * 
+     * 카드 결제 취소 처리 (멱등성 적용)
+     *
+     * @param customerId 고객 ID (JWT에서 추출)
+     * @param idempotencyKey 멱등성 키 헤더
      * @param cancelRequestDto 취소 요청 정보 (transactionUniqueNo, cardNo, cvc)
      * @return 취소 처리 결과
      */
     @PostMapping("/payments/cancel")
     public ResponseEntity<ApiResponse<CancelResponseDto>> cancelPayment(
             @AuthenticationPrincipal Long customerId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
             @RequestBody @Valid CancelRequestDto cancelRequestDto) {
-        
-        log.info("카드 결제 취소 요청 - 거래번호: {}, 카드번호: {}", 
-                cancelRequestDto.getTransactionUniqueNo(), 
-                cancelRequestDto.getCardNo().substring(0, 4) + "****"); // 카드번호 마스킹
 
-        CancelResponseDto response = cancelService.cancelPayment(customerId, cancelRequestDto);
-        
-        log.info("카드 결제 취소 완료 - 취소 거래ID: {}", response.getCancelTransactionId());
-        
-        return ResponseEntity.ok(
-                ApiResponse.success(
-                    "결제 취소가 성공적으로 완료되었습니다.", 
-                    HttpStatus.OK.value(), 
-                    response
-                )
-        );
+        log.info("카드 결제 취소 요청 - 고객ID: {}, 거래번호: {}, 카드번호: {}, 멱등키: {}",
+                customerId, cancelRequestDto.getTransactionUniqueNo(),
+                cancelRequestDto.getCardNo().substring(0, 4) + "****", idempotencyKey);
+
+        IdempotentResult<CancelResponseDto> result = cancelService.cancelPayment(customerId, idempotencyKey, cancelRequestDto);
+
+        CancelResponseDto responseDto = result.getBody();
+        HttpStatus httpStatus = result.getHttpStatus();
+
+        String message;
+        if (result.isReplay()) {
+            message = "이전에 처리된 취소 결과를 반환합니다.";
+            log.info("취소 재생 응답 - 취소 거래ID: {}", responseDto.getCancelTransactionId());
+        } else if (httpStatus == HttpStatus.ACCEPTED) {
+            message = "취소 요청이 처리 중입니다. 잠시 후 다시 시도해주세요.";
+            log.info("취소 처리 중 - Retry-After: {}초", result.getRetryAfterSeconds());
+
+            ResponseEntity.BodyBuilder builder = ResponseEntity.status(httpStatus);
+            if (result.getRetryAfterSeconds() != null) {
+                builder.header("Retry-After", result.getRetryAfterSeconds().toString());
+            }
+            return builder.body(ApiResponse.success(message, httpStatus.value(), null));
+        } else {
+            message = "결제 취소가 성공적으로 완료되었습니다.";
+            log.info("카드 결제 취소 완료 - 취소 거래ID: {}", responseDto.getCancelTransactionId());
+        }
+
+        return ResponseEntity.status(httpStatus)
+                .body(ApiResponse.success(message, httpStatus.value(), responseDto));
     }
 }
