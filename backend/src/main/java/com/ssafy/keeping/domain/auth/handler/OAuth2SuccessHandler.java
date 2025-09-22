@@ -83,6 +83,7 @@ public class OAuth2SuccessHandler implements AuthenticationSuccessHandler {
 
             TokenResponse tokenResponse = tokenService.issueTokens(userId, role);
             cookieUtil.addHttpOnlyRefreshCookie(response, tokenResponse.getRefreshToken(), Duration.ofDays(7));
+            System.out.println(tokenResponse.getAccessToken());
 
             if (devFallback()) {
                 // 개발 환경에서는 성공 페이지로 응답
@@ -99,7 +100,7 @@ public class OAuth2SuccessHandler implements AuthenticationSuccessHandler {
 
             // 프론트로 리다이렉트
             String redirectUrl = "";
-            redirectUrl = "OWNER".equals(role) ? "/owner/dashboard" : "/customer/home";
+            redirectUrl = UserRole.OWNER == role ? "/owner/dashboard" : "/customer/home";
             response.setStatus(HttpServletResponse.SC_SEE_OTHER);
             response.sendRedirect(redirectUrl);
 
