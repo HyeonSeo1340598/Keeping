@@ -21,11 +21,13 @@ export type CustomerNotificationType =
   | 'GROUP_POINT_SHARED'   // 모임 지갑에 포인트 공유
   | 'GROUP_LEFT'           // 모임 나가기
   | 'GROUP_DISBANDED'      // 모임 해체
+  | 'DLQ_NOTICE'           // DLQ 생성
+  | 'ANOMALY_DETECTED'     // 이상거래 탐지
 
 export type NotificationType = OwnerNotificationType | CustomerNotificationType
 
 // 알림 카테고리 정의
-export type NotificationCategory = 'payment' | 'group' | 'point'
+export type NotificationCategory = 'payment' | 'group' | 'point' | 'system'
 
 export interface NotificationData {
   id: number
@@ -46,6 +48,10 @@ export const getNotificationCategory = (type: NotificationType): NotificationCat
   // 포인트 관련
   if (['POINT_CHARGE', 'PERSONAL_POINT_USE', 'POINT_CANCELED'].includes(type)) {
     return 'point'
+  }
+  // 시스템 관련
+  if (['DLQ_NOTICE', 'ANOMALY_DETECTED'].includes(type)) {
+    return 'system'
   }
   // 그룹/모임 관련
   return 'group'
@@ -100,6 +106,12 @@ export const getNotificationTitle = (type: NotificationType): string => {
     case 'GROUP_DISBANDED':
       return '모임 해체'
 
+    // 시스템 관련
+    case 'DLQ_NOTICE':
+      return 'DLQ 생성'
+    case 'ANOMALY_DETECTED':
+      return '이상거래 탐지'
+
     default:
       return '알림'
   }
@@ -140,6 +152,12 @@ export const getNotificationIcon = (type: NotificationType): string => {
     case 'GROUP_LEFT':
     case 'GROUP_DISBANDED':
       return '👥'
+
+    // 시스템 관련
+    case 'DLQ_NOTICE':
+      return '⚠️'
+    case 'ANOMALY_DETECTED':
+      return '🚨'
 
     default:
       return '🔔'

@@ -52,4 +52,33 @@ public class PaymentApprovalController {
 
         return builder.body(ApiResponse.success(msg, res.getHttpStatus().value(), res.getBody()));
     }
+
+    @Operation(summary = "결제 거절", description = "Idempotency-Key 필수, 거절은 고객 인증이 필요합니다.")
+    @PostMapping("/{intentId}/decline")
+    public ResponseEntity<ApiResponse<PaymentIntentDetailResponse>> decline(
+            @PathVariable("intentId") UUID intentId,
+            @RequestHeader("Idempotency-Key") String idemKey,
+            @AuthenticationPrincipal Long customerId
+    ) {
+
+        if (idemKey == null || idemKey.isBlank()) {
+            throw new CustomException(ErrorCode.IDEMPOTENCY_KEY_REQUIRED);
+        }
+
+        IdempotentResult<PaymentIntentDetailResponse> res =
+                paymentIntentService.decline(intentId, idemKey, customerId);
+
+        ResponseEntity.BodyBuilder builder = ResponseEntity.status(res.getHttpStatus());
+        if (res.getRetryAfterSeconds() != null) {
+            builder.header("Retry-After", String.valueOf(res.getRetryAfterSeconds()));
+        }
+
+        String msg = res.isReplay()
+                ? "이전에 처리된 요청의 결과입니다."
+                : (res.getHttpStatus().is2xxSuccessful()
+                    ? "결제가 거절되었습니다."
+                    : "요청 처리에 실패했습니다.");
+
+        return builder.body(ApiResponse.success(msg, res.getHttpStatus().value(), res.getBody()));
+    }
 }

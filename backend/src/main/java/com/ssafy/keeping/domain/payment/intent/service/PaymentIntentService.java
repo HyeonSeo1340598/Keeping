@@ -242,7 +242,8 @@ public class PaymentIntentService {
             notificationService.sendToCustomer(
                     customerId,
                     NotificationType.PAYMENT_REQUEST,
-                    notificationContent
+                    notificationContent,
+                    intent.getPublicId().toString()
             );
 
             log.info("결제 요청 알림 전송 완료 - 손님ID: {}, 결제 금액: {}, 사용 가게 ID: {}", customerId, intent.getAmount(), intent.getStoreId());
@@ -453,6 +454,129 @@ public class PaymentIntentService {
                     log.warn("결제 수락 알림 전송 실패 - 손님ID: {}, 그룹ID: {}, 결제 금액: {}, 사용 가게 ID: {}", customerId, wallet.getGroup().getGroupId(), intent.getAmount(), intent.getStoreId());
                 }
             }
+        }
+
+        try {
+            idempotencyService.completeStrict(slot, HttpStatus.OK.value(), res, intent.getPublicId());
+        } catch (JsonProcessingException e) {
+            idempotencyService.completeWithoutSnapshot(slot, HttpStatus.OK.value(), intent.getPublicId());
+        }
+
+        return IdempotentResult.ok(res);
+    }
+
+    /**
+     * 결제 거절
+     * - 멱등 스코프: (actorType=CUSTOMER, actorId=customerId, path=/payments/{intentId}/decline, key=Idempotency-Key)
+     * - 상태 흐름:
+     *   DONE                           → 저장된 응답 재생(200 OK)
+     *   IN_PROGRESS(타 프로세스 선점)     → 202 Accepted
+     *   신규                            → 본 처리 수행 → DONE 기록 후 200 OK
+     */
+    @Transactional
+    public IdempotentResult<PaymentIntentDetailResponse> decline(UUID intentPublicId,
+                                                                 String idempotencyKeyHeader,
+                                                                 Long customerId) {
+        // 입력 검증 (헤더/바디)
+        if (idempotencyKeyHeader == null || idempotencyKeyHeader.isBlank()) {
+            throw new CustomException(ErrorCode.IDEMPOTENCY_KEY_REQUIRED); // Idempotency-Key 헤더가 필요합니다.
+        }
+
+        // 멱등 바디 정규화 → SHA-256 (거절은 바디가 없으므로 빈 문자열)
+        String canonicalBody = "{}"; // 빈 JSON
+        byte[] bodyHash = IdempotencyService.sha256(canonicalBody); // SHA-256
+
+        // 멱등 선점 또는 로드
+        UUID keyUuid;
+        try {
+            keyUuid = UUID.fromString(idempotencyKeyHeader);
+        } catch (IllegalArgumentException e) {
+            throw new CustomException(ErrorCode.IDEMPOTENCY_KEY_INVALID);
+        }
+
+        String path = "/payments/" + intentPublicId + "/decline"; // 스코프 정규화
+        IdemBegin begin = idempotencyService.beginOrLoad(IdemActorType.CUSTOMER, customerId, "POST", path, keyUuid, bodyHash);
+
+        IdempotencyKey slot = begin.getRow();
+
+        // 본문 충돌 확인
+        if (idempotencyService.isBodyConflict(slot, bodyHash)) {
+            throw new CustomException(ErrorCode.IDEMPOTENCY_BODY_CONFLICT);
+        }
+
+        if (slot.getStatus() == IdemStatus.DONE) {
+            // 스냅샷이 있으면 그대로, 없으면 리소스 재조회해서 응답 구성
+            PaymentIntentDetailResponse replay;
+
+            try {
+                var node = slot.getResponseJson(); // JsonNode
+                if (node != null && !node.isNull()) {
+                    replay = canonicalObjectMapper.treeToValue(node, PaymentIntentDetailResponse.class);
+                } else if (slot.getIntentPublicId() != null) {
+                    replay = rebuildFromResource(slot.getIntentPublicId());
+                } else {
+                    throw new CustomException(ErrorCode.IDEMPOTENCY_REPLAY_UNAVAILABLE);
+                }
+            } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                throw new CustomException(ErrorCode.JSON_PARSE_ERROR);
+            }
+
+            return IdempotentResult.okReplay(replay);
+        }
+
+        // 다른 처리에서 IN_PROGRESS로 선점
+        if (!begin.isCreated() && slot.getStatus() == IdemStatus.IN_PROGRESS) {
+            return IdempotentResult.acceptedWithRetryAfterSeconds(2);
+        }
+
+        // 결제 의도 조회 및 검증
+        PaymentIntent intent = intentRepository.findByPublicId(intentPublicId)
+                .orElseThrow(() -> new CustomException(ErrorCode.PAYMENT_INTENT_NOT_FOUND));
+
+        // 권한 검증: 손님 본인만 거절 가능
+        if (!Objects.equals(intent.getCustomerId(), customerId)) {
+            throw new CustomException(ErrorCode.PAYMENT_INTENT_OWNER_MISMATCH);
+        }
+
+        // 상태 검증: PENDING 상태에서만 거절 가능
+        if (intent.getStatus() != PaymentStatus.PENDING) {
+            throw new CustomException(ErrorCode.PAYMENT_INTENT_STATUS_CONFLICT);
+        }
+
+        // 만료 시간 검증
+        LocalDateTime now = LocalDateTime.now(clock);
+        if (intent.getExpiresAt() != null && now.isAfter(intent.getExpiresAt())) {
+            throw new CustomException(ErrorCode.PAYMENT_INTENT_EXPIRED);
+        }
+
+        // 상태를 DECLINED로 변경
+        intent.markDeclined(now);
+        intentRepository.save(intent);
+
+        // 응답 구성
+        List<PaymentIntentItem> items = itemRepository.findByIntent_IntentId(intent.getIntentId());
+        List<PaymentIntentItemView> itemViews = new ArrayList<>();
+        for (PaymentIntentItem it : items) {
+            itemViews.add(toItemView(it));
+        }
+        PaymentIntentDetailResponse res = PaymentIntentDetailResponse.from(intent, itemViews);
+
+        // 점주에게 거절 알림 전송
+        try {
+            Store store = storeRepository.findById(intent.getStoreId())
+                    .orElseThrow(() -> new CustomException(ErrorCode.STORE_NOT_FOUND));
+            Long ownerId = store.getOwner().getOwnerId();
+            String notificationContent = String.format("%s에서 결제 요청이 거절되었습니다.", store.getStoreName());
+
+            notificationService.sendToOwner(
+                    ownerId,
+                    NotificationType.PAYMENT_CANCELED,
+                    notificationContent
+            );
+
+            log.info("결제 거절 알림 전송 완료 - 손님ID: {}, 점주ID: {}, 결제 금액: {}", customerId, ownerId, intent.getAmount());
+        } catch (Exception e) {
+            log.warn("결제 거절 알림 전송 실패 - 손님ID: {}, 결제 금액: {}", customerId, intent.getAmount(), e);
         }
 
         try {

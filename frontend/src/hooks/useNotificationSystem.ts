@@ -41,6 +41,14 @@ interface UseNotificationSystemReturn {
   unregisterFCM: () => Promise<void>
   getNotificationCategory: (type: NotificationType) => NotificationCategory
   getNotificationIcon: (type: NotificationType) => string
+  // 결제 요청 모달 관련
+  paymentRequestModal: {
+    isOpen: boolean
+    intentPublicId: string | null
+    onClose: () => void
+    onApprove: () => void
+    onReject: () => void
+  }
 }
 
 export const useNotificationSystem = (): UseNotificationSystemReturn => {
@@ -55,6 +63,10 @@ export const useNotificationSystem = (): UseNotificationSystemReturn => {
     }
     return null
   })
+
+  // 결제 요청 모달 상태
+  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false)
+  const [paymentIntentPublicId, setPaymentIntentPublicId] = useState<string | null>(null)
   const sseAbortControllerRef = useRef<AbortController | null>(null)
   const isVisibleRef = useRef(true)
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null)
@@ -320,6 +332,16 @@ export const useNotificationSystem = (): UseNotificationSystemReturn => {
 
           const notification: NotificationData = convertNotificationData(data)
           setNotifications(prev => [notification, ...prev])
+
+          // 결제 요청 알림인 경우 모달 표시 (Customer만)
+          if (
+            notification.type === 'PAYMENT_REQUEST' &&
+            user?.role === 'CUSTOMER' &&
+            data.intentPublicId
+          ) {
+            setPaymentIntentPublicId(data.intentPublicId)
+            setIsPaymentModalOpen(true)
+          }
 
           // 백그라운드에서는 브라우저 알림 표시하지 않음 (FCM이 처리)
           if (
@@ -738,6 +760,22 @@ export const useNotificationSystem = (): UseNotificationSystemReturn => {
 
   const unreadCount = notifications.filter(n => !n.isRead).length
 
+  // 결제 요청 모달 콜백 함수들
+  const handlePaymentModalClose = useCallback(() => {
+    setIsPaymentModalOpen(false)
+    setPaymentIntentPublicId(null)
+  }, [])
+
+  const handlePaymentApprove = useCallback(() => {
+    // 결제 승인 후 알림 목록 갱신
+    fetchNotifications()
+  }, [])
+
+  const handlePaymentReject = useCallback(() => {
+    // 결제 거절 후 특별한 처리 없음
+    console.log('결제 거절됨')
+  }, [])
+
   useEffect(() => {
     const initializeNotificationSystem = async () => {
       if (typeof window !== 'undefined' && user?.id && isOnline) {
@@ -783,5 +821,13 @@ export const useNotificationSystem = (): UseNotificationSystemReturn => {
     unregisterFCM,
     getNotificationCategory,
     getNotificationIcon,
+    // 결제 요청 모달 관련
+    paymentRequestModal: {
+      isOpen: isPaymentModalOpen,
+      intentPublicId: paymentIntentPublicId,
+      onClose: handlePaymentModalClose,
+      onApprove: handlePaymentApprove,
+      onReject: handlePaymentReject,
+    },
   }
 }

@@ -19,6 +19,9 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
 import java.io.IOException;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -147,6 +150,51 @@ public class NotificationService {
     }
 
     /**
+     * 고객에게 알림 전송 (intentPublicId 포함)
+     * @param customerId 고객 ID
+     * @param notificationType 알림 타입
+     * @param content 알림 내용
+     * @param intentPublicId 결제 의도 공개 ID (모달에서 사용)
+     */
+    public void sendToCustomer(Long customerId, NotificationType notificationType, String content, String intentPublicId) {
+        try {
+            // 입력 값 검증
+            if (customerId == null || notificationType == null || content == null || content.trim().isEmpty()) {
+                log.warn("고객 알림 전송 실패 - 필수 파라미터 누락: customerId={}, type={}, content={}",
+                        customerId, notificationType, content);
+                return;
+            }
+
+            // user 검증
+            Customer customer = customerRepository.findById(customerId).orElse(null);
+            if (customer == null) {
+                log.warn("고객 알림 전송 실패 - 존재하지 않는 고객 ID: {}", customerId);
+                return;
+            }
+
+            // DB에 알림 저장
+            Notification notification = Notification.builder()
+                    .customer(customer)
+                    .content(content)
+                    .notificationType(notificationType)
+                    .build();
+
+            Notification saved = notificationRepository.saveAndFlush(notification);
+            log.info("고객 알림 DB 저장 완료 - 고객ID: {}, 알림ID: {}, 타입: {}, intentPublicId: {}",
+                    customerId, saved.getNotificationId(), notificationType, intentPublicId);
+
+            // intentPublicId가 포함된 알림 DTO 생성
+            NotificationResponseDto notificationDto = NotificationResponseDto.from(saved);
+
+            // intentPublicId를 SSE 전송을 위해 별도로 처리
+            sendNotificationWithIntentId(notificationDto, intentPublicId);
+
+        } catch (Exception e) {
+            log.error("고객 알림 전송 중 예상치 못한 오류 - 고객ID: {}, 타입: {}", customerId, notificationType, e);
+        }
+    }
+
+    /**
      * 점주에게 알림 전송
      * @param ownerId 점주 ID
      * @param notificationType 알림 타입
@@ -255,7 +303,42 @@ public class NotificationService {
             log.error("알림 전송 전략 선택 중 오류 - {}:{}", receiverType, receiverId, e);
         }
     }
-    
+
+    /**
+     * intentPublicId가 포함된 알림 전송
+     */
+    private void sendNotificationWithIntentId(NotificationResponseDto data, String intentPublicId) {
+        String receiverType = data.getReceiverType().toLowerCase();
+        Long receiverId = data.getReceiverId();
+
+        try {
+            // 활성 SSE 연결이 있는지 확인
+            boolean hasActiveConnection = emitterRepository.hasActiveConnection(receiverType, receiverId);
+
+            if (hasActiveConnection) {
+                // 1. 포그라운드: SSE로 실시간 전송 (intentPublicId 포함)
+                log.info("포그라운드 상태 감지 - SSE로 알림 전송 (intentPublicId 포함): {}:{}", receiverType, receiverId);
+                sendRealTimeNotificationWithIntentId(data, intentPublicId);
+            } else {
+                // SSE 연결이 없는 경우: 로그인 상태 확인 필요
+                boolean isLoggedIn = isUserLoggedIn(receiverType, receiverId);
+
+                if (isLoggedIn) {
+                    // 2. 백그라운드 (로그인 상태): FCM으로 푸시 알림 전송 (intentPublicId 포함)
+                    log.info("백그라운드 상태 감지 - FCM으로 푸시 알림 전송 (intentPublicId 포함): {}:{}", receiverType, receiverId);
+                    sendFcmNotificationWithIntentId(data, intentPublicId);
+                } else {
+                    // 3. 로그아웃 상태: 알림 전송 차단
+                    log.info("로그아웃 상태 감지 - 알림 전송 차단: {}:{}", receiverType, receiverId);
+                    // DB에는 저장되지만 실시간/푸시 알림은 보내지 않음
+                }
+            }
+
+        } catch (Exception e) {
+            log.error("알림 전송 전략 선택 중 오류 - {}:{}", receiverType, receiverId, e);
+        }
+    }
+
     /**
      * FCM 푸시 알림 전송
      */
@@ -526,5 +609,101 @@ public class NotificationService {
             return UserRole.OWNER;
         }
         return null;
+    }
+
+    /**
+     * FCM 푸시 알림 전송 (intentPublicId 포함)
+     */
+    private void sendFcmNotificationWithIntentId(NotificationResponseDto data, String intentPublicId) {
+        String receiverType = data.getReceiverType().toLowerCase();
+        Long receiverId = data.getReceiverId();
+        String title = "새 알림";
+        String body = data.getContent();
+
+        try {
+            // 알림 타입별 제목 설정
+            if (data.getNotificationType() != null) {
+                title = data.getNotificationType().getDisplayName();
+            }
+
+            // 추가 데이터 설정 (intentPublicId 포함)
+            Map<String, String> fcmData = Map.of(
+                "notificationId", data.getNotificationId().toString(),
+                "type", data.getNotificationType() != null ? data.getNotificationType().toString() : "UNKNOWN",
+                "createdAt", data.getCreatedAt().toString(),
+                "intentPublicId", intentPublicId != null ? intentPublicId : ""
+            );
+
+            if ("customer".equals(receiverType)) {
+                fcmService.sendToCustomer(receiverId, data.getNotificationType(), title, body, fcmData);
+            } else if ("owner".equals(receiverType)) {
+                fcmService.sendToOwner(receiverId, data.getNotificationType(), title, body, fcmData);
+            }
+
+            log.info("FCM 푸시 알림 전송 완료 (intentPublicId 포함) - {}:{}, 제목: {}, intentPublicId: {}",
+                    receiverType, receiverId, title, intentPublicId);
+
+        } catch (Exception e) {
+            log.error("FCM 푸시 알림 전송 실패 (intentPublicId 포함) - {}:{}", receiverType, receiverId, e);
+        }
+    }
+
+    /**
+     * 실시간 알림 전송 (SSE) - intentPublicId 포함
+     */
+    private void sendRealTimeNotificationWithIntentId(NotificationResponseDto data, String intentPublicId) {
+        String receiverType = data.getReceiverType().toLowerCase();
+        Long receiverId = data.getReceiverId();
+
+        try {
+            Map<String, SseEmitter> emitters = emitterRepository.findAllEmitterStartWithByReceiver(receiverType, receiverId);
+
+            if (emitters.isEmpty()) {
+                log.info("연결된 사용자 없음 - {}:{}, 알림을 캐시에만 저장", receiverType, receiverId);
+                return;
+            }
+
+            // 하나의 알림에 대해 단일 eventId 생성 (모든 연결에서 동일하게 사용)
+            String eventId = makeTimeIncludeId(receiverType, receiverId);
+
+            // intentPublicId를 포함한 데이터 생성
+            ObjectMapper objectMapper = new ObjectMapper();
+            ObjectNode dataWithIntentId = objectMapper.createObjectNode();
+            dataWithIntentId.setAll((ObjectNode) objectMapper.valueToTree(data));
+            if (intentPublicId != null) {
+                dataWithIntentId.put("intentPublicId", intentPublicId);
+            }
+
+            // 이벤트 캐시에 한 번만 저장 (중복 저장 방지)
+            emitterRepository.saveEventCache(eventId, dataWithIntentId);
+
+            // 단순 카운터
+            int successCount = 0;
+            int failCount = 0;
+
+            // 모든 emitter에 순차 전송
+            for (Map.Entry<String, SseEmitter> entry : emitters.entrySet()) {
+                String emitterId = entry.getKey();
+                SseEmitter emitter = entry.getValue();
+
+                try {
+                    // intentPublicId가 포함된 데이터로 전송
+                    emitter.send(SseEmitter.event()
+                            .id(eventId)
+                            .data(dataWithIntentId));
+                    successCount++;
+                } catch (Exception e) {
+                    log.warn("SSE 전송 실패 - EmitterID: {}, 오류: {}", emitterId, e.getMessage());
+                    cleanupEmitter(emitterId);
+                    failCount++;
+                }
+            }
+
+            log.info("SSE 알림 전송 완료 (intentPublicId 포함) - {}:{}, 성공: {}, 실패: {}, intentPublicId: {}",
+                    receiverType, receiverId, successCount, failCount, intentPublicId);
+
+        } catch (Exception e) {
+            log.error("SSE 실시간 알림 전송 중 오류 (intentPublicId 포함) - {}:{}", receiverType, receiverId, e);
+        }
     }
 }

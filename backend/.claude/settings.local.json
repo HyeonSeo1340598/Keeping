@@ -4,7 +4,9 @@
       "mcp__filesystem__read_multiple_files",
       "mcp__filesystem__create_directory",
       "mcp__filesystem__write_file",
-      "Bash(./gradlew:*)"
+      "Bash(./gradlew:*)",
+      "Read(//c/Users/admin/OneDrive/바탕 화면/나무발발이/S13P21A509/**)",
+      "Read(//c/Users/admin/OneDrive/바탕 화면/나무발발이/**)"
     ],
     "deny": [],
     "ask": []
