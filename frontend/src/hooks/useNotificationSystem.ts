@@ -94,7 +94,16 @@ export const useNotificationSystem = (): UseNotificationSystemReturn => {
   const isVisibleRef = useRef(true)
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null)
   const reconnectAttemptsRef = useRef(0)
-  const _maxReconnectAttempts = 5
+  const maxReconnectAttempts = 10 // 최대 10번 시도
+
+  // 지수 백오프 계산 (1초 → 2초 → 4초 → 8초 → 16초 → 최대 30초)
+  const getReconnectDelay = useCallback((attemptCount: number): number => {
+    const baseDelay = 1000 // 1초
+    const maxDelay = 30000 // 최대 30초
+    const delay = Math.min(baseDelay * Math.pow(2, attemptCount), maxDelay)
+    console.log(`[SSE] 재연결 대기: ${delay / 1000}초 (시도 ${attemptCount + 1}/${maxReconnectAttempts})`)
+    return delay
+  }, [])
   const seenEventKeysRef = useRef<Set<string>>(new Set())
 
   // SSE만 사용 - FCM 제거
@@ -177,65 +186,10 @@ export const useNotificationSystem = (): UseNotificationSystemReturn => {
     }
   }
 
-  // 토큰 캐시 관리 (7일 생존 기간 고려)
-  const tokenCache = useRef<{
-    token: string | null
-    timestamp: number
-    expiresAt: number
-  }>({
-    token: null,
-    timestamp: 0,
-    expiresAt: 0,
-  })
-
-  // 토큰 유효성 검사 (7일 토큰용 - 6일로 제한)
-  const isTokenValid = useCallback((token: string | null): boolean => {
-    if (!token) return false
-
-    const now = Date.now()
-    const tokenAge = now - tokenCache.current.timestamp
-    const maxAge = 6 * 24 * 60 * 60 * 1000 // 6일 (1일 여유)
-
-    // 토큰이 6일 이내이고 아직 만료되지 않았으면 유효
-    return tokenAge < maxAge && now < tokenCache.current.expiresAt
-  }, [])
-
-  // SSE 토큰 갱신 중복 방지 플래그
-  const sseRefreshingRef = useRef(false)
-
-  // 최적화된 토큰 갱신 함수
+  // 간소화된 토큰 갱신 함수
   const refreshAccessToken = useCallback(async (): Promise<string | null> => {
     try {
-      // 캐시된 토큰이 유효하면 재사용
-      if (tokenCache.current.token && isTokenValid(tokenCache.current.token)) {
-        console.log('[SSE] 캐시된 토큰 사용 (갱신 생략)')
-        return tokenCache.current.token
-      }
-
-      // 이미 갱신 중이면 대기
-      if (sseRefreshingRef.current) {
-        console.log('[SSE] 토큰 갱신 대기 중...')
-        return new Promise(resolve => {
-          const checkInterval = setInterval(() => {
-            if (
-              tokenCache.current.token &&
-              isTokenValid(tokenCache.current.token)
-            ) {
-              clearInterval(checkInterval)
-              resolve(tokenCache.current.token)
-            }
-          }, 100)
-
-          // 5초 후 타임아웃
-          setTimeout(() => {
-            clearInterval(checkInterval)
-            resolve(null)
-          }, 5000)
-        })
-      }
-
-      sseRefreshingRef.current = true
-      console.log('[SSE] accessToken 갱신 시도')
+      console.log('[SSE] 토큰 갱신 시도')
       const refreshResponse = await fetch(buildURL('/auth/refresh'), {
         method: 'POST',
         credentials: 'include',
@@ -246,34 +200,19 @@ export const useNotificationSystem = (): UseNotificationSystemReturn => {
         const refreshData = await refreshResponse.json()
         const newAccessToken = refreshData.data?.accessToken
         if (newAccessToken) {
-          const now = Date.now()
-          const expiresAt = now + 6 * 24 * 60 * 60 * 1000 // 6일 후 만료 (1일 여유)
-
-          // 토큰 캐시 업데이트
-          tokenCache.current = {
-            token: newAccessToken,
-            timestamp: now,
-            expiresAt: expiresAt,
-          }
-
           localStorage.setItem('accessToken', newAccessToken)
-          localStorage.setItem('tokenTimestamp', now.toString())
-          localStorage.setItem('tokenExpiresAt', expiresAt.toString())
-
           useAuthStore.getState().setAccessToken(newAccessToken)
-          console.log('[SSE] accessToken 갱신 성공')
+          console.log('[SSE] 토큰 갱신 성공')
           return newAccessToken
         }
       }
-      console.warn('[SSE] accessToken 갱신 실패: 응답에 토큰 없음')
+      console.warn('[SSE] 토큰 갱신 실패')
       return null
     } catch (error) {
-      console.error('[SSE] accessToken 갱신 실패:', error)
+      console.error('[SSE] 토큰 갱신 에러:', error)
       return null
-    } finally {
-      sseRefreshingRef.current = false
     }
-  }, [isTokenValid])
+  }, [])
 
   // 네트워크 상태 감지
   useEffect(() => {
@@ -362,23 +301,6 @@ export const useNotificationSystem = (): UseNotificationSystemReturn => {
       document.removeEventListener('visibilitychange', handleVisibilityChange)
   }, [updateNotificationStrategy])
 
-  // 토큰 캐시 초기화 (컴포넌트 마운트 시)
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const cachedToken = localStorage.getItem('accessToken')
-      const cachedTimestamp = localStorage.getItem('tokenTimestamp')
-      const cachedExpiresAt = localStorage.getItem('tokenExpiresAt')
-
-      if (cachedToken && cachedTimestamp && cachedExpiresAt) {
-        tokenCache.current = {
-          token: cachedToken,
-          timestamp: parseInt(cachedTimestamp),
-          expiresAt: parseInt(cachedExpiresAt),
-        }
-        console.log('[SSE] 토큰 캐시 복원됨')
-      }
-    }
-  }, [])
 
   // SSE 연결 (최적화된 토큰 관리)
   const connectSSE = useCallback(async () => {
@@ -390,12 +312,10 @@ export const useNotificationSystem = (): UseNotificationSystemReturn => {
     const userId = getUserNumericId()
     if (!userId) return
 
-    // 최적화된 토큰 가져오기 (필요시에만 갱신)
-    const accessToken = await refreshAccessToken()
+    // localStorage에서 토큰 가져오기 (401 에러 시에만 갱신)
+    const accessToken = localStorage.getItem('accessToken')
     if (!accessToken) {
-      console.warn('[SSE] 유효한 토큰을 가져올 수 없어 연결 중단')
-      sseFailureCountRef.current++
-      updateNotificationStrategy()
+      console.warn('[SSE] 토큰이 없어 연결 중단')
       return
     }
 
@@ -471,10 +391,7 @@ export const useNotificationSystem = (): UseNotificationSystemReturn => {
             reconnectTimeoutRef.current = null
           }
         } else if (response.status === 401) {
-          console.log('[SSE] 401 error - token refresh required')
-
-          // 토큰 캐시 무효화
-          tokenCache.current = { token: null, timestamp: 0, expiresAt: 0 }
+          console.log('[SSE] 401 에러 - 토큰 갱신 시도')
 
           const newToken = await refreshAccessToken()
           if (newToken) {
@@ -483,11 +400,20 @@ export const useNotificationSystem = (): UseNotificationSystemReturn => {
               sseAbortControllerRef.current.abort()
               sseAbortControllerRef.current = null
             }
-            setTimeout(() => {
-              if (isVisibleRef.current && isOnline) {
-                connectSSE().catch(console.error)
-              }
-            }, 1000)
+
+            // 지수 백오프로 재연결
+            const delay = getReconnectDelay(reconnectAttemptsRef.current)
+            reconnectAttemptsRef.current++
+
+            if (reconnectAttemptsRef.current <= maxReconnectAttempts) {
+              reconnectTimeoutRef.current = setTimeout(() => {
+                if (isVisibleRef.current && isOnline) {
+                  connectSSE().catch(console.error)
+                }
+              }, delay)
+            } else {
+              console.error('[SSE] 최대 재연결 횟수 초과, 연결 중단')
+            }
           } else {
             console.error('[SSE] 토큰 갱신 실패, 연결 중단')
           }
@@ -541,40 +467,27 @@ export const useNotificationSystem = (): UseNotificationSystemReturn => {
 
           if (data.type === 'connection') return
 
-          // 중복 방지 키 계산 (notificationId 우선, 그 다음 transactionUniqueNo)
-          const dedupeKey = String(
-            data?.notificationId ??
-              data?.transactionUniqueNo ??
-              `${data?.notificationType || ''}-${data?.createdAt || ''}`
-          )
-
-          // 중복 체크
-          if (seenEventKeysRef.current.has(dedupeKey)) {
-            console.log('[SSE] 중복 알림 무시:', dedupeKey)
+          // 간소화된 중복 방지: notificationId 기반 (클라이언트 측 멱등성)
+          const notificationId = data?.notificationId
+          if (!notificationId) {
+            console.warn('[SSE] notificationId 없음, 알림 무시:', data)
             return
           }
 
-          // 추가 중복 체크: 같은 타입의 알림이 최근 5초 내에 왔는지 확인
-          const now = Date.now()
-          const recentKey = `recent-${data?.notificationType}-${data?.receiverId || 'unknown'}`
-          const lastTime = localStorage.getItem(recentKey)
-
-          if (lastTime && now - parseInt(lastTime) < 5000) {
-            console.log('[SSE] 최근 중복 알림 무시:', recentKey)
+          // 이미 처리한 알림인지 확인
+          if (seenEventKeysRef.current.has(notificationId)) {
+            console.log('[SSE] 중복 알림 무시 (notificationId):', notificationId)
             return
           }
 
-          // 중복 방지 키 저장
-          seenEventKeysRef.current.add(dedupeKey)
-          localStorage.setItem(recentKey, now.toString())
-          // 메모리 관리: 너무 커지지 않도록 앞부분 정리
+          // 처리 완료 표시
+          seenEventKeysRef.current.add(notificationId)
+
+          // 메모리 관리: 최대 500개 유지
           if (seenEventKeysRef.current.size > 500) {
-            const it = seenEventKeysRef.current.values()
-            for (let i = 0; i < 200; i++) {
-              const v = it.next()
-              if (v.done) break
-              seenEventKeysRef.current.delete(v.value)
-            }
+            const oldest = Array.from(seenEventKeysRef.current).slice(0, 200)
+            oldest.forEach(id => seenEventKeysRef.current.delete(id))
+            console.log('[SSE] 오래된 알림 ID 200개 정리')
           }
 
           const notification: NotificationData = convertNotificationData(data)
@@ -699,16 +612,37 @@ export const useNotificationSystem = (): UseNotificationSystemReturn => {
         }
       },
       onerror: error => {
-        console.warn('[SSE] error', error)
+        console.error('[SSE] 에러 발생:', {
+          error,
+          isOnline,
+          userId,
+          userRole: getUserRole(),
+          timestamp: new Date().toISOString()
+        })
         setIsConnected(false)
+
+        // 에러 원인별 안내
+        if (!isOnline) {
+          console.warn('[SSE] 네트워크 오프라인 - 온라인 복구 시 자동 재연결')
+        } else if (!userId) {
+          console.warn('[SSE] 사용자 정보 없음 - 로그인 필요')
+        } else {
+          console.warn('[SSE] 연결 에러 - 재연결 시도 예정')
+        }
       },
     })
       .catch(error => {
         if (controller.signal.aborted) {
-          console.log('[SSE] disconnected')
+          console.log('[SSE] 연결 중단됨 (정상 종료)')
           return
         }
-        console.error('[SSE] connection failed', error)
+        console.error('[SSE] 연결 실패:', {
+          error: error.message || error,
+          userId,
+          userRole: getUserRole(),
+          isOnline,
+          timestamp: new Date().toISOString()
+        })
         setIsConnected(false)
       })
       .finally(() => {
@@ -1267,6 +1201,24 @@ export const useNotificationSystem = (): UseNotificationSystemReturn => {
       )
     }
   }, [])
+
+  // 디버깅 도구: SSE 연결 상태 확인
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      (window as any).checkSSE = () => {
+        console.log('=== SSE 연결 상태 ===')
+        console.log('연결됨:', isConnected)
+        console.log('온라인:', isOnline)
+        console.log('사용자 ID:', getUserNumericId())
+        console.log('사용자 역할:', getUserRole())
+        console.log('재연결 시도 횟수:', reconnectAttemptsRef.current)
+        console.log('읽지 않은 알림:', unreadCount)
+        console.log('알림 개수:', notifications.length)
+        console.log('처리한 알림 ID 개수:', seenEventKeysRef.current.size)
+      }
+      console.log('💡 SSE 상태 확인: window.checkSSE() 입력')
+    }
+  }, [isConnected, isOnline, unreadCount, notifications.length])
 
   useEffect(() => {
     const initializeNotificationSystem = async () => {
